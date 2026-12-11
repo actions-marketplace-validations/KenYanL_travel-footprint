@@ -21,6 +21,18 @@ def test_unknown_palette_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFi
     captured = capsys.readouterr()
     assert "neon" in captured.err
     assert "travel-footprint:" in captured.err
+    assert "Did you mean" not in captured.err
+
+
+def test_misspelled_palette_suggests_the_real_name(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = tmp_path / "travel.yml"
+    config.write_text("countries:\n  - NZ\n", encoding="utf-8")
+    out = tmp_path / "dist"
+    code = main(["--config", str(config), "--out", str(out), "--palette", "chrismas"])
+    assert code == 1
+    assert not out.exists()
+    captured = capsys.readouterr()
+    assert "Did you mean christmas?" in captured.err
 
 
 def test_bad_date_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -63,6 +75,42 @@ def test_non_utf8_config_is_rejected_without_a_traceback(
     captured = capsys.readouterr()
     assert "not valid UTF-8" in captured.err
     assert "Traceback" not in captured.err
+    assert not out.exists()
+
+
+def test_output_file_is_rejected_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "travel.yml"
+    config.write_text("countries:\n  - NZ\n", encoding="utf-8")
+    out = tmp_path / "dist"
+    out.write_text("not a directory\n", encoding="utf-8")
+    before = out.read_bytes()
+    code = main(["--config", str(config), "--out", str(out)])
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "is a file" in captured.err
+    assert "Traceback" not in captured.err
+    assert out.is_file()
+    assert out.read_bytes() == before
+    assert not (tmp_path / "travel-map.png").exists()
+
+
+def test_output_blocked_by_a_parent_file_is_rejected_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "travel.yml"
+    config.write_text("countries:\n  - NZ\n", encoding="utf-8")
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory\n", encoding="utf-8")
+    out = blocker / "dist"
+    code = main(["--config", str(config), "--out", str(out)])
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "cannot be created" in captured.err
+    assert str(blocker) in captured.err
+    assert "Traceback" not in captured.err
+    assert blocker.is_file()
     assert not out.exists()
 
 
@@ -178,3 +226,49 @@ def test_workflow_runs_pytest_on_pull_requests() -> None:
     assert "pytest" in text
     assert "python -m build" in text
     assert "twine check" in text
+
+
+def test_output_filename_that_is_a_directory_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = tmp_path / "travel.yml"
+    config.write_text("countries:\n  - NZ\n", encoding="utf-8")
+    out = tmp_path / "dist"
+    out.mkdir()
+    blocker = out / "travel-map.png"
+    blocker.mkdir()
+    leftover = out / "already.png"
+    leftover.write_bytes(b"keep")
+    code = main(["--config", str(config), "--out", str(out)])
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "travel-map.png" in captured.err
+    assert "directory" in captured.err
+    assert blocker.is_dir()
+    assert leftover.read_bytes() == b"keep"
+    assert not (out / "travel-map-light.png").exists()
+    assert not (out / "travel-badge.svg").exists()
+
+
+def test_badge_path_that_is_a_directory_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = tmp_path / "travel.yml"
+    config.write_text("countries:\n  - NZ\n", encoding="utf-8")
+    out = tmp_path / "dist"
+    out.mkdir()
+    (out / "travel-badge.svg").mkdir()
+    code = main(["--config", str(config), "--out", str(out), "--format", "svg"])
+    assert code == 1
+    assert "travel-badge.svg" in capsys.readouterr().err
+    assert not (out / "travel-map.svg").exists()
+    assert not (out / "travel-map-light.svg").exists()
+    assert (out / "travel-badge.svg").is_dir()
+
+
+def test_failed_run_cleanup_leaves_directories_in_place(tmp_path: Path) -> None:
+    from footprint import _remove_written_files
+
+    folder = tmp_path / "travel-map.png"
+    folder.mkdir()
+    written = tmp_path / "travel-map-light.png"
+    written.write_bytes(b"partial")
+    _remove_written_files([written, folder])
+    assert folder.is_dir()
+    assert not written.exists()
